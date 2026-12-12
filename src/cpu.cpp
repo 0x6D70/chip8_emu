@@ -1,15 +1,21 @@
 #include "cpu.h"
+#include <algorithm>
+#include <array>
 #include <iostream>
 #include <assert.h>
-#include <filesystem>
+#include <fstream>
 #include <SDL2/SDL.h>
 #include <cstdlib>
+#include <stdexcept>
+#include <string>
 
 void Cpu::mem_write(uint16_t ptr, uint8_t value) {
+    assert(ptr < RAM_SIZE);
     this->state.ram[ptr] = value;
 }
 
 uint8_t Cpu::mem_read(uint16_t ptr) {
+    assert(ptr < RAM_SIZE);
     return this->state.ram[ptr];
 }
 
@@ -23,19 +29,7 @@ uint16_t Cpu::mem_read_u16(uint16_t ptr) {
           | this->mem_read(ptr+1);
 }
 
-Cpu::Cpu() {
-    // clear ram
-    for (int i = 0; i < 0x1000; i++) {
-        this->state.ram[i] = 0;
-    }
-
-    // clear screen
-    for (int y = 0; y < VIDEO_HEIGHT; y++) {
-        for (int x = 0; x < VIDEO_WIDTH; x++) {
-            this->state.video[x][y] = false;
-        }
-    }
-
+Cpu::Cpu() : state{} {
     // load font
     unsigned char chip8_fontset[80] =
     {
@@ -63,13 +57,33 @@ Cpu::Cpu() {
 }
 
 
-void Cpu::load_rom(char *path) {
-    FILE *fp = fopen(path, "rb");
-    std::filesystem::path p{path};
-    fread(&this->state.ram[0x200], 1, (size_t)std::filesystem::file_size(p), fp);
-    fclose(fp);
+void Cpu::load_rom(const char *path) {
+    constexpr size_t rom_start = 0x200;
+    constexpr size_t max_rom_size = RAM_SIZE - rom_start;
 
-    this->state.pc = 0x200;
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        throw std::runtime_error(std::string("Could not open ROM: ") + path);
+    }
+
+    // Read one extra byte to detect oversized ROMs before modifying CPU state.
+    std::array<char, max_rom_size + 1> rom;
+    file.read(rom.data(), rom.size());
+    if (file.bad() || (file.fail() && !file.eof())) {
+        throw std::runtime_error(std::string("Could not read ROM: ") + path);
+    }
+
+    const size_t rom_size = static_cast<size_t>(file.gcount());
+    if (rom_size > max_rom_size) {
+        throw std::runtime_error("ROM exceeds " + std::to_string(max_rom_size) +
+                                 " bytes: " + path);
+    }
+    if (rom_size == 0) {
+        throw std::runtime_error(std::string("ROM is empty: ") + path);
+    }
+
+    std::copy_n(rom.begin(), rom_size, this->state.ram + rom_start);
+    this->state.pc = rom_start;
 }
 
 // keyboard layout:
@@ -226,6 +240,9 @@ void Cpu::run(SDL_Renderer *renderer) {
             }
             case 0x8: {
                 // logical and arithmetic instruction
+                // Preserve both operands because either register can be VF.
+                const uint8_t vx = this->state.regs[opcode_n1];
+                const uint8_t vy = this->state.regs[opcode_n2];
                 switch (opcode_n3) {
                     case 0x0: {
                         this->state.regs[opcode_n1] = this->state.regs[opcode_n2];
@@ -244,52 +261,31 @@ void Cpu::run(SDL_Renderer *renderer) {
                         break;
                     }
                     case 0x4: {
-                        // check overflow
-                        if ((uint16_t)this->state.regs[opcode_n1] + (uint16_t)this->state.regs[opcode_n2] > 0xff) {
-                            this->state.regs[0xf] = 1;
-                        } else {
-                            this->state.regs[0xf] = 0;
-                        }
-
-                        this->state.regs[opcode_n1] += this->state.regs[opcode_n2];
+                        const uint16_t sum = vx + vy;
+                        this->state.regs[opcode_n1] = sum;
+                        this->state.regs[0xf] = sum > 0xff;
                         break;
                     }
                     case 0x5: {
-                        if (this->state.regs[opcode_n1] > this->state.regs[opcode_n2]) {
-                            this->state.regs[0xf] = 1;
-                        } else {
-                            this->state.regs[0xf] = 0;
-                        }
-
-                        this->state.regs[opcode_n1] -= this->state.regs[opcode_n2];
+                        this->state.regs[opcode_n1] = vx - vy;
+                        this->state.regs[0xf] = vx >= vy;
                         break;
                     }
                     case 0x6: {
-                        this->state.regs[opcode_n1] = this->state.regs[opcode_n2];
                         // shift right
-
-                        this->state.regs[0xf] = this->state.regs[opcode_n1] & 1;
-                        this->state.regs[opcode_n1] >>= 1;
-
+                        this->state.regs[opcode_n1] = vy >> 1;
+                        this->state.regs[0xf] = vy & 1;
                         break;
                     }
                     case 0x7: {
-                        if (this->state.regs[opcode_n2] > this->state.regs[opcode_n1]) {
-                            this->state.regs[0xf] = 1;
-                        } else {
-                            this->state.regs[0xf] = 0;
-                        }
-                        
-                        this->state.regs[opcode_n1] = this->state.regs[opcode_n2] - this->state.regs[opcode_n1];
+                        this->state.regs[opcode_n1] = vy - vx;
+                        this->state.regs[0xf] = vy >= vx;
                         break;
                     }
                     case 0xe: {
-                        this->state.regs[opcode_n1] = this->state.regs[opcode_n2];
                         // shift left
-
-                        this->state.regs[0xf] = (this->state.regs[opcode_n1] >> 7) & 1;
-                        this->state.regs[opcode_n1] <<= 1;
-
+                        this->state.regs[opcode_n1] = vy << 1;
+                        this->state.regs[0xf] = (vy >> 7) & 1;
                         break;
                     }
                 }
@@ -325,10 +321,11 @@ void Cpu::run(SDL_Renderer *renderer) {
                 this->state.regs[0xf] = 0;
                 update_video = true;
 
-                for (int n = 0; n < opcode_n3; n++) {
+                // Clip sprites at the bottom and right edges of the display.
+                for (int n = 0; n < opcode_n3 && y_base + n < VIDEO_HEIGHT; n++) {
                     uint8_t pixels = this->state.ram[this->state.l + n];
 
-                    for (int x = 0; x < 8; x++) {
+                    for (int x = 0; x < 8 && x_base + x < VIDEO_WIDTH; x++) {
                         if (pixels & (0x80 >> x)) {
                             // current bit is one
 
@@ -415,7 +412,7 @@ void Cpu::run(SDL_Renderer *renderer) {
                     }
                     case 0x29: {
                         // LD F, Vx
-                        this->state.l = 0x50 + (opcode & 0xff) * 5;
+                        this->state.l = 0x50 + (this->state.regs[opcode_n1] & 0xf) * 5;
                         break;
                     }
                     case 0x33: {
@@ -432,7 +429,7 @@ void Cpu::run(SDL_Renderer *renderer) {
                         // LD [I], Vx
 
                         for (int i = 0; i <= opcode_n1; i++) {
-                            this->state.ram[this->state.l + i] = this->state.regs[i];
+                            this->mem_write(this->state.l + i, this->state.regs[i]);
                         }
 
                         break;
@@ -441,7 +438,7 @@ void Cpu::run(SDL_Renderer *renderer) {
                         // LD Vx, [I]
 
                         for (int i = 0; i <= opcode_n1; i++) {
-                            this->state.regs[i] = this->state.ram[this->state.l + i];
+                            this->state.regs[i] = this->mem_read(this->state.l + i);
                         }
 
                         break;

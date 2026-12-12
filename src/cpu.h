@@ -8,20 +8,21 @@
 #define VIDEO_WIDTH  64
 #define VIDEO_HEIGHT 32
 
+#define RAM_SIZE 0x1000
+
 #define IS_NEGATIVE(value) ((bool)(value & (1 << 7)))
 #define IS_ZERO(value) ((bool)(value == 0))
 
 struct cpu_state {
-    uint8_t ram[0x1000];
-    uint8_t regs[0x10];
-
-    bool video[VIDEO_WIDTH][VIDEO_HEIGHT];
-
     std::stack<uint16_t> call_stack;
-
+    
     uint16_t pc, l;
-
+    
     uint8_t delay_timer, sound_timer;
+
+    uint8_t ram[RAM_SIZE];
+    uint8_t regs[0x10];
+    bool video[VIDEO_WIDTH][VIDEO_HEIGHT];
 };
 
 class Cpu {

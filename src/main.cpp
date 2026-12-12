@@ -1,3 +1,5 @@
+#include <cstdlib>
+#include <exception>
 #include <iostream>
 #include <SDL2/SDL.h>
 
@@ -7,6 +9,14 @@ int main(int argc, char **argv) {
 
 	if (argc < 2) {
 		std::cout << "no file specified" << std::endl;
+		return EXIT_FAILURE;
+	}
+
+	Cpu *cpu = new Cpu{};
+	try {
+		cpu->load_rom(argv[1]);
+	} catch (const std::exception &error) {
+		std::cerr << error.what() << '\n';
 		return EXIT_FAILURE;
 	}
 
@@ -29,9 +39,7 @@ int main(int argc, char **argv) {
 		return 1;
 	}
 
-	Cpu cpu;
-	cpu.load_rom(argv[1]);
-	cpu.run(renderer);
+	cpu->run(renderer);
 	
 	SDL_Delay(1000);	
 	SDL_DestroyWindow(window);	
@@ -39,4 +47,3 @@ int main(int argc, char **argv) {
 
 	return 0;
 }
-
